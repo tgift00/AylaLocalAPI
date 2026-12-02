@@ -12,7 +12,7 @@ This fork extends the original with:
 - **REST bridge API** (`/api/health`, `/api/status`, `/api/command`) for external consumers
 - **Physical button state detection** — POST for initial registration, PUT with `notify=1` every 10s keep-alive (matching the official APC phone app's protocol)
 - **IP rediscovery** — automatic subnet scan when a device's IP changes (e.g., DHCP lease renewal)
-- **Docker deployment** with host networking for Raspberry Pi
+- **Container deployment** with host networking for Raspberry Pi — k3s (via a private registry) or plain Podman/Docker
 - **mDNS advertisement** (`_ayla-bridge._tcp`) for automatic discovery
 - **Threaded HTTP server** to handle concurrent requests
 - **Property value caching** with immediate update on commands
@@ -21,7 +21,7 @@ This fork extends the original with:
 
 ```
 APC Device ◄──Ayla LAN Protocol──► Python Bridge ◄──REST API──► Consumer
-(192.168.1.31)    (port 80)        (192.168.1.8:10275)          (Edge Driver, curl, etc.)
+(192.168.1.25)    (port 80)        (<node IP>:10275)            (Edge Driver, curl, etc.)
 ```
 
 1. Bridge sends POST to device's `/local_reg.json` to register (triggers key exchange)
@@ -34,7 +34,7 @@ APC Device ◄──Ayla LAN Protocol──► Python Bridge ◄──REST API�
 ## Prerequisites
 
 - **APC Smart SurgeArrest** (or other Ayla IoT device) set up via the official app
-- **Python 3.11+** (or Docker)
+- **Python 3.11+**, or a container runtime (**Podman** or Docker), optionally with **k3s**
 - **Ayla cloud credentials** — needed once to retrieve `devices.json` with the device's `lanip_key`
 
 ## Quick Start
@@ -43,7 +43,7 @@ APC Device ◄──Ayla LAN Protocol──► Python Bridge ◄──REST API�
 
 The bridge needs a `devices.json` file containing your device's DSN, IP, encryption keys, and properties. There are two ways to get it:
 
-**Option A: Automatic (Docker)** — Set `APC_EMAIL` and `APC_PASSWORD` in your environment. The bridge will fetch `devices.json` from the Ayla cloud on first startup if the file doesn't exist.
+**Option A: Automatic (container)** — Set `APC_EMAIL` and `APC_PASSWORD` in your environment. The bridge will fetch `devices.json` from the Ayla cloud on first startup if the file doesn't exist.
 
 **Option B: Manual** — Run `get_devices.py` yourself:
 
@@ -54,23 +54,32 @@ python src/get_devices.py <email> <password>
 
 Either way, the cloud is only contacted once. The `lanip_key` in `devices.json` never changes unless you factory reset the device.
 
-### 2. Run with Docker (Recommended)
+### 2. Deploy to k3s (Recommended)
 
-Edit `docker-compose.yml` to set your `BIND_IP`:
-
-```yaml
-environment:
-  - BIND_IP=192.168.1.8    # Your host's LAN IP
-  - BIND_PORT=10275
-```
+On a k3s node with Podman, from the repo root:
 
 ```bash
-docker compose up -d --build
+./deploy.sh
 ```
 
-> **Note:** `network_mode: host` is required — the device connects back to the bridge IP, which must be routable from the device's perspective.
+See [k3s Deployment](#k3s-deployment) for what this does and what it expects.
 
-### 3. Run Directly
+### 3. Run with Podman or Docker
+
+```bash
+podman build -t ayla-bridge .
+podman run -d --name ayla-bridge --network host --restart unless-stopped \
+  -e BIND_IP=192.168.1.8 -e BIND_PORT=10275 \
+  -e DEVICES_PATH=/app/data/devices.json \
+  -v "$PWD/json:/app/data" \
+  ayla-bridge
+```
+
+(`docker` works the same way.) Set `BIND_IP` to your host's LAN IP.
+
+> **Note:** host networking is required — the device connects back to the bridge IP, which must be routable from the device's perspective.
+
+### 4. Run Directly
 
 ```bash
 python src/main.py --bind 192.168.1.8 --port 10275
@@ -87,7 +96,7 @@ python src/main.py --bind 192.168.1.8 --port 10275
 | `APC_EMAIL`    | *(none)*         | Ayla cloud email — if set with `APC_PASSWORD`, auto-fetches `devices.json` on first run |
 | `APC_PASSWORD`  | *(none)*        | Ayla cloud password                              |
 
-### 4. Verify
+### 5. Verify
 
 ```bash
 curl http://192.168.1.8:10275/api/health
@@ -121,7 +130,7 @@ curl -X POST http://192.168.1.8:10275/api/command \
 {
   "dsn": "AC000W004147567",
   "name": "Sun Room Smart Surge Protector",
-  "lan_ip": "192.168.1.31",
+  "lan_ip": "192.168.1.25",
   "connected": true,
   "properties": {
     "outlet1": 1,
@@ -161,10 +170,69 @@ AylaLocalAPI/
 ├── json/
 │   └── devices.json        # Device credentials (gitignored)
 ├── Dockerfile
-├── docker-compose.yml
+├── build-image.sh          # Build, push to registry, save tar, roll the k3s deployment
+├── deploy.sh               # Repo check + devices.json sync, then build-image.sh
 ├── requirements.txt
 └── Ayla IoT RSA key exchange.md
 ```
+
+## k3s Deployment
+
+The bridge runs in k3s as the `ayla-bridge` deployment (namespace `smart-home`) with host networking, so it binds to the IP of whichever node it lands on (`BIND_IP` comes from the pod's `status.hostIP`). A `LoadBalancer` service also exposes port `10275` on every node IP, so consumers such as the SmartThings Edge driver can use any node address.
+
+### `deploy.sh`
+
+1. Fetches `origin` and stops if the checkout is behind (run `git pull` first). Uncommitted changes are listed as a warning.
+2. Validates `json/devices.json` and, if it differs, copies it to the live data folder the pod mounts (`/srv/k3s-data/storage/AylaLocalAPI/data`), keeping the last 3 copies as `devices.json.bak-*`.
+3. Runs `build-image.sh`.
+
+### `build-image.sh`
+
+1. Checks that this host can reach the deployment with `kubectl` *before* building.
+2. Builds the image with Podman (or Docker), tagged `YYYYMMDD-HHMMSS-<git sha>`.
+3. Saves a tar copy to `/srv/k3s-data/images/ayla-bridge/` (last 3 kept).
+4. Pushes it to the cluster registry (`192.168.1.9:5000`).
+5. Updates the `image:` in the deployment manifest (`/srv/k3s-data/manifests/apps/ayla-bridge.yaml`) to `registry.local/ayla-bridge:<tag>` and applies it; k3s pulls the new image and restarts the pod.
+6. Prunes the registry to the last 3 tags (matching the deployment's `revisionHistoryLimit: 3`) and cleans up old local images.
+
+### Requirements on the node running the scripts
+
+- Podman, and `/srv/k3s-data` mounted (shared over NFS between the nodes)
+- A kubeconfig at `/etc/rancher/k3s/k3s.yaml` (used through `sudo k3s kubectl`)
+- `/etc/rancher/k3s/registries.yaml` on every node, mapping `registry.local` to the registry:
+  ```yaml
+  mirrors:
+    registry.local:
+      endpoint:
+        - "http://192.168.1.9:5000"
+        - "http://192.168.1.8:5000"
+  ```
+- A GitHub SSH key, for the repo check in `deploy.sh`
+
+### Overrides
+
+Every path and address above is a default that can be overridden with an environment variable, e.g. `KEEP=5 ./deploy.sh` or `REGISTRY_PUSH=192.168.1.8:5000 ./build-image.sh`:
+
+| Variable        | Default                                            |
+|-----------------|----------------------------------------------------|
+| `IMAGE_NAME`    | `ayla-bridge`                                      |
+| `IMAGE_DIR`     | `/srv/k3s-data/images/ayla-bridge`                 |
+| `REGISTRY_PUSH` | `192.168.1.9:5000`                                 |
+| `REGISTRY_PULL` | `registry.local`                                   |
+| `MANIFEST`      | `/srv/k3s-data/manifests/apps/ayla-bridge.yaml`    |
+| `NAMESPACE`     | `smart-home`                                       |
+| `DEPLOYMENT`    | `ayla-bridge`                                      |
+| `KEEP`          | `3` (tar copies and registry tags)                 |
+| `LIVE_DIR`      | `/srv/k3s-data/storage/AylaLocalAPI/data` (`deploy.sh`) |
+| `KEEP_BAK`      | `3` (`devices.json` backups, `deploy.sh`)          |
+
+### Rolling back
+
+```bash
+sudo k3s kubectl rollout undo deployment/ayla-bridge -n smart-home
+```
+
+Then update the `image:` in the manifest to the tag that is running, so the manifest stays the source of truth.
 
 ## Device IP Rediscovery
 
@@ -213,7 +281,7 @@ The bridge manages all APC devices registered to your Ayla cloud account. `devic
 3. Re-fetch credentials (pulls **all** devices from the account in one call):
    - **Auto-fetch**: Restart the bridge — it detects the missing file and re-fetches
    - **Manual**: Run `python src/get_devices.py <email> <password>`
-4. Restart the bridge — it picks up all devices from the updated file
+4. Restart the bridge — it picks up all devices from the updated file. On k3s, run `./deploy.sh`, which copies the new `json/devices.json` to the live data folder and restarts the bridge.
 
 > **Note:** `get_devices.py` always retrieves every device on the account. Deleting and re-fetching is safe — existing device credentials (including `lanip_key`) don't change.
 
