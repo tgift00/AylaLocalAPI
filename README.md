@@ -191,7 +191,7 @@ The bridge runs in k3s as the `ayla-bridge` deployment (namespace `smart-home`) 
 1. Checks that this host can reach the deployment with `kubectl` *before* building.
 2. Builds the image with Podman (or Docker), tagged `YYYYMMDD-HHMMSS-<git sha>`.
 3. Saves a tar copy to `/srv/k3s-data/images/ayla-bridge/` (last 3 kept).
-4. Pushes it to the cluster registry (`192.168.1.9:5000`).
+4. Pushes it to the cluster registry (`192.168.1.21:5000`, the cluster's floating IP).
 5. Updates the `image:` in the deployment manifest (`/srv/k3s-data/manifests/apps/ayla-bridge.yaml`) to `registry.local/ayla-bridge:<tag>` and applies it; k3s pulls the new image and restarts the pod.
 6. Prunes the registry to the last 3 tags (matching the deployment's `revisionHistoryLimit: 3`) and cleans up old local images.
 
@@ -204,20 +204,19 @@ The bridge runs in k3s as the `ayla-bridge` deployment (namespace `smart-home`) 
   mirrors:
     registry.local:
       endpoint:
-        - "http://192.168.1.9:5000"
-        - "http://192.168.1.8:5000"
+        - "http://192.168.1.21:5000"
   ```
 - A GitHub SSH key, for the repo check in `deploy.sh`
 
 ### Overrides
 
-Every path and address above is a default that can be overridden with an environment variable, e.g. `KEEP=5 ./deploy.sh` or `REGISTRY_PUSH=192.168.1.8:5000 ./build-image.sh`:
+Every path and address above is a default that can be overridden with an environment variable, e.g. `KEEP=5 ./deploy.sh` or `REGISTRY_PUSH=192.168.1.21:5000 ./build-image.sh`:
 
 | Variable        | Default                                            |
 |-----------------|----------------------------------------------------|
 | `IMAGE_NAME`    | `ayla-bridge`                                      |
 | `IMAGE_DIR`     | `/srv/k3s-data/images/ayla-bridge`                 |
-| `REGISTRY_PUSH` | `192.168.1.9:5000`                                 |
+| `REGISTRY_PUSH` | `192.168.1.21:5000`                                |
 | `REGISTRY_PULL` | `registry.local`                                   |
 | `MANIFEST`      | `/srv/k3s-data/manifests/apps/ayla-bridge.yaml`    |
 | `NAMESPACE`     | `smart-home`                                       |
