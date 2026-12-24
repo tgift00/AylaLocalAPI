@@ -12,7 +12,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMAGE_NAME="${IMAGE_NAME:-ayla-bridge}"
 IMAGE_DIR="${IMAGE_DIR:-/srv/k3s-data/images/ayla-bridge}"
-REGISTRY_PUSH="${REGISTRY_PUSH:-192.168.1.21:5000}"  # floating cluster IP (Traefik TCP pass-through), works from any node
+REGISTRY_PUSH="${REGISTRY_PUSH:-10.43.0.50:5000}"    # registry fixed cluster IP: internal only, reachable from any Pi
 REGISTRY_PULL="${REGISTRY_PULL:-registry.local}"     # name the nodes pull from
 MANIFEST="${MANIFEST:-/srv/k3s-data/manifests/apps/ayla-bridge.yaml}"
 NAMESPACE="${NAMESPACE:-smart-home}"
